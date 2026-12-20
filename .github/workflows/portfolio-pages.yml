@@ -1,0 +1,63 @@
+﻿name: Publish portfolio
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: portfolio-release
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      publish: ${{ steps.source.outputs.publish }}
+    steps:
+      - id: source
+        run: |
+          revision=$(git ls-remote --exit-code https://github.com/MIDTION/Portorio-dev.git refs/heads/main | cut -f1)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          current=$(curl -fsSL --max-time 20 "https://midtion.github.io/source-revision.txt?run=$GITHUB_RUN_ID" || true)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" != schedule || "$revision" != "$current" ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.source.outputs.publish == 'true'
+        with:
+          repository: MIDTION/Portorio-dev
+          ref: ${{ steps.source.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.source.outputs.publish == 'true'
+        with:
+          node-version: 24
+          cache: npm
+      - if: steps.source.outputs.publish == 'true'
+        run: |
+          npm ci
+          npm test
+          npm run typecheck
+          npm run build
+          git rev-parse HEAD > dist/source-revision.txt
+      - uses: actions/upload-pages-artifact@v4
+        if: steps.source.outputs.publish == 'true'
+        with:
+          path: dist
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
